@@ -1,0 +1,142 @@
+# Requires Docker Compose 2.23.1 or later for the embedded Caddyfile.
+# On the NAS, put the required values in a local .env beside the deployed copy.
+# Use published AMD64 tags for LEONAFOTO_TAG and SLICK_UI_DEMOS_TAG.
+# Generate UMAMI_DB_PASSWORD and UMAMI_APP_SECRET separately with openssl rand -hex 32.
+# Copy dev.db, users.json, and the gallery to the Leona Foto mounts before starting.
+# The web app needs write access to both directories. Set DATA_GID to the NAS data group.
+name: nas-docker
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+      - type: bind
+        source: /volume1/docker/leonafoto/images
+        target: /srv/leonafoto/gallery
+        read_only: true
+        bind:
+          create_host_path: false
+
+  leonafoto:
+    image: "ghcr.io/marianban/leonafoto:${LEONAFOTO_TAG:?Set LEONAFOTO_TAG to a published image tag}"
+    restart: unless-stopped
+    group_add:
+      - "${DATA_GID:-100}"
+    environment:
+      SMTP_HOST: "${SMTP_HOST:?Set SMTP_HOST}"
+      SMTP_USER: "${SMTP_USER:?Set SMTP_USER}"
+      SMTP_PASS: "${SMTP_PASS:?Set SMTP_PASS}"
+      CONTACT_US_TO: "${CONTACT_US_TO:?Set CONTACT_US_TO}"
+      RECAPTCHA_SECRET_KEY: "${RECAPTCHA_SECRET_KEY:?Set RECAPTCHA_SECRET_KEY}"
+      AUTH_USERS: /app/data/users.json
+      AUTH_SECRET_KEY: "${AUTH_SECRET_KEY:?Set AUTH_SECRET_KEY}"
+      AUTH_ISSUER: "${AUTH_ISSUER:-leonafoto}"
+      AUTH_AUDIENCE: "${AUTH_AUDIENCE:-leonafoto}"
+      DATABASE_URL: /app/data/dev.db
+      IMAGES_DIR: /app/images
+      REVALIDATE_SECRET: "${REVALIDATE_SECRET:?Set REVALIDATE_SECRET}"
+    volumes:
+      - type: bind
+        source: /volume1/docker/leonafoto/data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/docker/leonafoto/images
+        target: /app/images
+        bind:
+          create_host_path: false
+
+  slick-ui-demos:
+    image: "ghcr.io/marianban/slick-ui-demos:${SLICK_UI_DEMOS_TAG:?Set SLICK_UI_DEMOS_TAG to a published image tag}"
+    restart: unless-stopped
+
+  umami:
+    image: ghcr.io/umami-software/umami:3.5.1
+    restart: unless-stopped
+    init: true
+    environment:
+      DATABASE_URL: "postgresql://umami:${UMAMI_DB_PASSWORD:?Set UMAMI_DB_PASSWORD to a hex string}@postgres:5432/umami"
+      APP_SECRET: "${UMAMI_APP_SECRET:?Set UMAMI_APP_SECRET}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/heartbeat"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+    networks:
+      - default
+      - database
+
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: umami
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: "${UMAMI_DB_PASSWORD:?Set UMAMI_DB_PASSWORD to a hex string}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    volumes:
+      - umami-db-data:/var/lib/postgresql/data
+    networks:
+      - database
+
+configs:
+  caddyfile:
+    # Trust the Caddy root CA from /data/caddy/pki/authorities/local/root.crt at the TLS client.
+    content: |
+      leonafoto.sk {
+      	tls internal
+      	header Access-Control-Allow-Origin https://leonafoto.sk
+
+      	handle_path /gallery/* {
+      		root * /srv/leonafoto/gallery
+      		file_server
+      	}
+
+      	handle {
+      		reverse_proxy leonafoto:3000
+      	}
+      }
+
+      www.leonafoto.sk {
+      	tls internal
+      	redir https://leonafoto.sk{uri} permanent
+      }
+
+      demos.closure.sk {
+      	tls internal
+      	header Access-Control-Allow-Origin *
+      	reverse_proxy slick-ui-demos:80
+      }
+
+      umami.closure.sk {
+      	tls internal
+      	reverse_proxy umami:3000
+      }
+
+networks:
+  database:
+    internal: true
+
+volumes:
+  caddy-data:
+  caddy-config:
+  umami-db-data:
