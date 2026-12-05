@@ -1,0 +1,43 @@
+# The edge proxy owns HTTPS and forwards the original Host to this HTTP origin.
+(staging_headers) {
+	@staging not host leonafoto.sk www.leonafoto.sk demos.closure.sk umami.closure.sk
+	header @staging X-Robots-Tag "noindex, nofollow"
+}
+
+http://{$LEONAFOTO_HOST} {
+	import staging_headers
+	header Access-Control-Allow-Origin https://{$LEONAFOTO_HOST}
+
+	handle_path /gallery/* {
+		root * /srv/leonafoto/gallery
+		file_server
+	}
+
+	handle {
+		reverse_proxy leonafoto:3000 {
+			header_up X-Forwarded-Proto https
+		}
+	}
+}
+
+http://{$LEONAFOTO_WWW_HOST} {
+	import staging_headers
+	redir https://{$LEONAFOTO_HOST}{uri} permanent
+}
+
+http://{$DEMOS_HOST} {
+	import staging_headers
+	header Access-Control-Allow-Origin *
+	reverse_proxy slick-ui-demos:80
+}
+
+http://{$UMAMI_HOST} {
+	import staging_headers
+	reverse_proxy umami:3000 {
+		header_up X-Forwarded-Proto https
+	}
+}
+
+http:// {
+	respond 404
+}

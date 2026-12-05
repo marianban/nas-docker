@@ -1,5 +1,4 @@
-# Requires Docker Compose 2.23.1 or later for the embedded Caddyfile.
-# On the NAS, put the required values in a local .env beside the deployed copy.
+# On the NAS, place Caddyfile and the populated .env beside this file.
 # Use AMD64 images for Leona Foto and Slick UI Demos.
 # Generate UMAMI_DB_PASSWORD and UMAMI_APP_SECRET separately with openssl rand -hex 32.
 # Copy dev.db, users.json, and the gallery to the Leona Foto mounts before starting.
@@ -12,10 +11,18 @@ services:
     restart: unless-stopped
     ports:
       - "${CADDY_BIND_IP:-127.0.0.1}:${CADDY_HTTP_PORT:-8080}:80"
-    configs:
-      - source: caddyfile
-        target: /etc/caddy/Caddyfile
+    environment:
+      LEONAFOTO_HOST: "${LEONAFOTO_HOST:-staging.leonafoto.sk}"
+      LEONAFOTO_WWW_HOST: "${LEONAFOTO_WWW_HOST:-www-staging.leonafoto.sk}"
+      DEMOS_HOST: "${DEMOS_HOST:-staging-demos.closure.sk}"
+      UMAMI_HOST: "${UMAMI_HOST:-staging-umami.closure.sk}"
     volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
       - caddy-data:/data
       - caddy-config:/config
       - type: bind
@@ -100,53 +107,6 @@ services:
       - umami-db-data:/var/lib/postgresql/data
     networks:
       - database
-
-configs:
-  caddyfile:
-    # The edge proxy owns HTTPS and forwards the original Host to this HTTP origin.
-    content: |
-      (staging_headers) {
-        @staging not host leonafoto.sk www.leonafoto.sk demos.closure.sk umami.closure.sk
-        header @staging X-Robots-Tag "noindex, nofollow"
-      }
-
-      http://${LEONAFOTO_HOST:-staging.leonafoto.sk} {
-        import staging_headers
-        header Access-Control-Allow-Origin https://${LEONAFOTO_HOST:-staging.leonafoto.sk}
-
-        handle_path /gallery/* {
-          root * /srv/leonafoto/gallery
-          file_server
-        }
-
-        handle {
-          reverse_proxy leonafoto:3000 {
-            header_up X-Forwarded-Proto https
-          }
-        }
-      }
-
-      http://${LEONAFOTO_WWW_HOST:-www-staging.leonafoto.sk} {
-        import staging_headers
-        redir https://${LEONAFOTO_HOST:-staging.leonafoto.sk}{uri} permanent
-      }
-
-      http://${DEMOS_HOST:-staging-demos.closure.sk} {
-        import staging_headers
-        header Access-Control-Allow-Origin *
-        reverse_proxy slick-ui-demos:80
-      }
-
-      http://${UMAMI_HOST:-staging-umami.closure.sk} {
-        import staging_headers
-        reverse_proxy umami:3000 {
-          header_up X-Forwarded-Proto https
-        }
-      }
-
-      http:// {
-        respond 404
-      }
 
 networks:
   database:
